@@ -12,12 +12,12 @@
 Hệ thống xe đạp công cộng thường xuyên gặp phải tình trạng trạm hết xe vào giờ cao điểm sáng/chiều hoặc trạm đầy chỗ trả xe tại các khu văn phòng, trung tâm thương mại. Hiện tượng này bắt nguồn từ sự biến động mạnh mẽ của nhu cầu di chuyển theo khung giờ trong ngày, theo ngày làm việc so với cuối tuần và giữa các vị trí địa lý khác nhau. Nếu dự đoán chính xác số lượt thuê xe tại từng trạm theo từng khung giờ trong tương lai, đơn vị vận hành có thể chủ động điều phối xe tải chuyên chở (rebalancing) trước khi tình trạng thiếu hụt hoặc tắc nghẽn trạm xảy ra.
 
 Nhóm phát biểu bài toán dưới dạng **Hồi quy có giám sát (Supervised Regression)**:
-- **Đầu vào ($X$):** Một cặp $(\text{trạm } s, \text{khung giờ } t)$ cùng tổ hợp các đặc trưng:
-  - *Thời gian:* Giờ trong ngày, thứ trong tuần, ngày trong tháng, tháng trong năm, mùa vụ, cờ ngày lễ liên bang Hoa Kỳ, cờ giờ cao điểm, các biến mã hóa chu kỳ tuần hoàn $\sin/\cos$.
+- **Đầu vào (X):** Một cặp (trạm s, khung giờ t) cùng tổ hợp các đặc trưng:
+  - *Thời gian:* Giờ trong ngày, thứ trong tuần, ngày trong tháng, tháng trong năm, mùa vụ, cờ ngày lễ liên bang Hoa Kỳ, cờ giờ cao điểm, các biến mã hóa chu kỳ tuần hoàn sin / cos.
   - *Không gian & Trạm:* Tọa độ địa lý (vĩ độ, kinh độ), mức độ hoạt động lịch sử trung bình của trạm.
-  - *Độ trễ lịch sử (Lag features):* Nhu cầu 1 giờ trước ($t-1$), 2 giờ trước ($t-2$), cùng giờ ngày hôm trước ($t-24$) và trung bình trượt 3 giờ gần nhất.
-- **Đầu ra ($y$):** Số lượt thuê xe bắt đầu tại trạm $s$ trong khung giờ $t$ (`demand`), là một số nguyên không âm ($\ge 0$).
-- **Phương pháp đánh giá:** Mô hình được đánh giá định lượng bằng 3 chỉ số: **MAE** (Mean Absolute Error), **RMSE** (Root Mean Squared Error) và **$R^2$ Score** (Hệ số xác định).
+  - *Độ trễ lịch sử (Lag features):* Nhu cầu 1 giờ trước (t-1), 2 giờ trước (t-2), cùng giờ ngày hôm trước (t-24) và trung bình trượt 3 giờ gần nhất.
+- **Đầu ra (y):** Số lượt thuê xe bắt đầu tại trạm s trong khung giờ t (`demand`), là một số nguyên không âm (≥ 0).
+- **Phương pháp đánh giá:** Mô hình được đánh giá định lượng bằng 3 chỉ số: **MAE** (Mean Absolute Error), **RMSE** (Root Mean Squared Error) và **R² Score** (Hệ số xác định).
 - **Nguyên tắc phân chia dữ liệu:** Toàn bộ tập dữ liệu được phân chia nghiêm ngặt theo **dòng thời gian (Time-based Split)**: mô hình chỉ học từ dữ liệu quá khứ và dự đoán cho các tháng tiếp theo nhằm tránh triệt để hiện tượng rò rỉ dữ liệu tương lai (Look-ahead bias / Data leakage).
 
 ---
@@ -84,7 +84,7 @@ Bảng 1 tóm tắt kết quả đánh giá độc lập của 5 mô hình trên
 
 **Bảng 1. Kết quả thực nghiệm trên tập kiểm tra (11/07/2026 đến 31/10/2026)**
 
-| Mô hình | MAE (lượt/giờ) | RMSE (lượt/giờ) | $R^2$ Score | Thời gian huấn luyện (s) |
+| Mô hình | MAE (lượt/giờ) | RMSE (lượt/giờ) | R² Score | Thời gian huấn luyện (s) |
 | :--- | :---: | :---: | :---: | :---: |
 | **Mô hình cơ sở (TB lịch sử trạm, giờ, cuối tuần)** | 0.9368 | 1.8394 | 0.4256 | 0.00s |
 | **Linear Regression** | 0.9439 | 1.6652 | 0.5292 | 1.21s |
@@ -95,9 +95,9 @@ Bảng 1 tóm tắt kết quả đánh giá độc lập của 5 mô hình trên
 ### 3.3. Phân tích chuyên sâu kết quả thực nghiệm
 
 1. **So sánh hiệu năng giữa các mô hình:**
-   - **XGBoost Regressor** đạt kết quả tổng thể vượt trội nhất trên tập kiểm tra với **RMSE thấp nhất (1.4861)** và **$R^2$ cao nhất (0.6251)**, cải thiện vượt bậc so với mô hình cơ sở ($\Delta R^2 \approx +0.20$).
+   - **XGBoost Regressor** đạt kết quả tổng thể vượt trội nhất trên tập kiểm tra với **RMSE thấp nhất (1.4861)** và **R² cao nhất (0.6251)**, cải thiện vượt bậc so với mô hình cơ sở (ΔR² ≈ +0.20).
    - **Random Forest** đạt mức sai số tuyệt đối trung bình tốt nhất (**MAE = 0.8609**). Tuy nhiên, thời gian huấn luyện của Random Forest lâu hơn gần 5 lần so với XGBoost (95.85 giây so với 19.54 giây). Do đó, nhóm lựa chọn **XGBoost Regressor** làm mô hình nòng cốt để đóng gói triển khai web demo.
-   - **Linear Regression** đạt $R^2 = 0.5292$, kém hơn đáng kể so với các mô hình cây do không thể bắt trọn vẹn các tương tác phi tuyến phức tạp giữa không gian trạm và thời gian.
+   - **Linear Regression** đạt R² = 0.5292, kém hơn đáng kể so với các mô hình cây do không thể bắt trọn vẹn các tương tác phi tuyến phức tạp giữa không gian trạm và thời gian.
 
 2. **Độ quan trọng của đặc trưng (Feature Importance):**
    - Theo mô hình XGBoost, các đặc trưng độ trễ chuỗi thời gian đóng vai trò quyết định hàng đầu:
@@ -135,7 +135,7 @@ Nhóm đã hoàn thiện giao diện ứng dụng demo tại tệp [app.py](file
    - Sử dụng kỹ thuật kiểm định chéo chuỗi thời gian (`TimeSeriesSplit`) kết hợp thư viện **Optuna** hoặc **RandomizedSearchCV** để tối ưu hóa sâu các tham số của XGBoost (`max_depth`, `learning_rate`, `colsample_bytree`, `reg_lambda`) và Random Forest.
 3. **Thử nghiệm mô hình nâng cao & Xử lý biến mục tiêu:**
    - Thử nghiệm các biến thể Gradient Boosting khác như **LightGBM**, **CatBoost** và kỹ thuật Ensemble/Blending.
-   - Áp dụng phép biến đổi $\log(1 + y)$ hoặc hàm mất mát phân phối Poisson (`objective='count:poisson'`) để tối ưu hóa tốt hơn trên tập dữ liệu có tỷ lệ số 0 cao (60.0%).
+   - Áp dụng phép biến đổi log(1 + y) hoặc hàm mất mát phân phối Poisson (`objective='count:poisson'`) để tối ưu hóa tốt hơn trên tập dữ liệu có tỷ lệ số 0 cao (60.0%).
 4. **Nâng cấp tính năng Web Demo:**
    - Kết nối dữ liệu luồng trực tiếp từ API thời tiết và GBFS feed của Citi Bike để hiển thị trạng thái số lượng xe sẵn có tại trạm theo thời gian thực.
    - Xây dựng thuật toán tối ưu hóa tuyến đường điều phối xe tải (Rebalancing Route Optimization) giữa các trạm thừa và trạm thiếu.
