@@ -191,6 +191,16 @@ def aggregate_and_build_features(df, stats, processed_dir=PROCESSED_DATA_DIR):
     out_csv = os.path.join(processed_dir, "station_demand_processed.csv")
     data.to_csv(out_csv, index=False, encoding="utf-8-sig")
 
+    # Lưu bảng tra cứu hồ sơ nhu cầu trung bình theo (trạm, giờ, cuối tuần) phục vụ Web Demo
+    hourly_profile = (
+        data.groupby(["station_id", "hour", "is_weekend"])["demand"]
+        .mean()
+        .round(3)
+        .reset_index()
+    )
+    profile_path = os.path.join(processed_dir, "station_hourly_profile.csv")
+    hourly_profile.to_csv(profile_path, index=False, encoding="utf-8-sig")
+
     out_stats = os.path.join(processed_dir, "data_stats.json")
     with open(out_stats, "w", encoding="utf-8") as f:
         json.dump(stats, f, ensure_ascii=False, indent=2, default=str)
