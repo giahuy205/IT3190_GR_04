@@ -40,6 +40,9 @@ IT3190_GR_04/
 │   ├── raw/                 # Lưu trữ các file zip/csv tải từ Citi Bike S3
 │   └── processed/
 │       ├── stations_meta.csv# Danh mục 114 trạm và tọa độ phục vụ bản đồ
+│       ├── station_hourly_profile.csv  # Tra cứu nhu cầu TB (trạm, giờ, cuối tuần)
+│       ├── station_daily_history.csv   # Lịch sử nhu cầu theo ngày từng trạm (mục "Lịch sử thuê")
+│       ├── station_daily_pred.csv      # Dự báo theo ngày của XGBoost trên giai đoạn Test (overlay lịch sử)
 │       └── data_stats.json  # Thống kê tổng quan dữ liệu
 ├── figures/
 │   ├── fig1_eda.png         # Biểu đồ phân tích khám phá (EDA)
@@ -75,6 +78,7 @@ python -m streamlit run app.py
 - Hiển thị **bản đồ tương tác 114 trạm xe đạp** bằng Pydeck.
 - Cho phép chọn trạm, ngày giờ và **nhập tay điều kiện thời tiết** (nhiệt độ, mưa, gió).
 - Trả về số lượt xe dự đoán tức thì và **biểu đồ dự báo liên tục trong 24 giờ tiếp theo**.
+- Mục **"Lịch sử thuê"**: xem chuỗi nhu cầu thực tế theo ngày (7/30/90 ngày) kèm thống kê nhanh và **đường dự báo của model đè lên giai đoạn Test** để đối chiếu trực quan.
 
 ### 3. Tái lập quy trình huấn luyện (Nếu cần)
 ```bash
