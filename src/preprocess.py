@@ -201,6 +201,19 @@ def aggregate_and_build_features(df, stats, processed_dir=PROCESSED_DATA_DIR):
     profile_path = os.path.join(processed_dir, "station_hourly_profile.csv")
     hourly_profile.to_csv(profile_path, index=False, encoding="utf-8-sig")
 
+    # Lưu bảng lịch sử nhu cầu theo ngày của từng trạm phục vụ mục "Lịch sử thuê" của Web Demo
+    daily_history = (
+        data.assign(date=data["hour_ts"].dt.date)
+        .groupby(["station_id", "date"])
+        .agg(demand=("demand", "sum"))
+        .reset_index()
+    )
+    daily_history["is_weekend"] = (pd.to_datetime(daily_history["date"]).dt.dayofweek >= 5).astype(int)
+    daily_history = daily_history[["station_id", "date", "is_weekend", "demand"]]
+    history_path = os.path.join(processed_dir, "station_daily_history.csv")
+    daily_history.to_csv(history_path, index=False, encoding="utf-8-sig")
+    print(f"[+] Đã lưu lịch sử nhu cầu theo ngày: {len(daily_history):,} dòng tại: {history_path}")
+
     out_stats = os.path.join(processed_dir, "data_stats.json")
     with open(out_stats, "w", encoding="utf-8") as f:
         json.dump(stats, f, ensure_ascii=False, indent=2, default=str)

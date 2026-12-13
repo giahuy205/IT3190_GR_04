@@ -103,6 +103,8 @@ st.markdown(
 BASE_DIR = os.path.dirname(__file__)
 META_PATH = os.path.join(BASE_DIR, "data", "processed", "stations_meta.csv")
 PROFILE_PATH = os.path.join(BASE_DIR, "data", "processed", "station_hourly_profile.csv")
+HISTORY_PATH = os.path.join(BASE_DIR, "data", "processed", "station_daily_history.csv")
+DAILY_PRED_PATH = os.path.join(BASE_DIR, "data", "processed", "station_daily_pred.csv")
 MODEL_PATH = os.path.join(BASE_DIR, "models", "best_model.pkl")
 
 US_HOLIDAYS = pd.to_datetime([
@@ -142,6 +144,25 @@ def load_hourly_profile():
             for r in df.itertuples(index=False)
         }
     return {}
+
+
+@st.cache_data
+def load_daily_history():
+    """Tải lịch sử nhu cầu theo ngày của từng trạm (mục 'Lịch sử thuê')."""
+    if os.path.exists(HISTORY_PATH):
+        df = pd.read_csv(HISTORY_PATH, parse_dates=["date"])
+        if "is_weekend" not in df.columns:
+            df["is_weekend"] = (df["date"].dt.dayofweek >= 5).astype(int)
+        return df
+    return pd.DataFrame()
+
+
+@st.cache_data
+def load_daily_predictions():
+    """Tải tổng dự báo theo ngày của mô hình trên giai đoạn Test (để đè lên lịch sử)."""
+    if os.path.exists(DAILY_PRED_PATH):
+        return pd.read_csv(DAILY_PRED_PATH, parse_dates=["date"])
+    return pd.DataFrame()
 
 
 @st.cache_resource
@@ -274,6 +295,71 @@ def classify_load(demand_val):
     return "Thấp", "🟢 Ổn định", "✅ Đủ nguồn cung xe", "gm-pill-low"
 
 
+def render_history_section(history_df, pred_df, station_id, station_name):
+    """Mục 'Lịch sử thuê': chuỗi nhu cầu thực tế theo ngày + đường dự báo Test đè lên."""
+    st.markdown(
+        f'<div class="gm-section-title">📅 Lịch sử thuê — {station_name}</div>',
+        unsafe_allow_html=True,
+    )
+    if history_df.empty or station_id not in set(history_df["station_id"]):
+        st.caption("Chưa có dữ liệu lịch sử. Hãy chạy `python src/preprocess.py` để sinh station_daily_history.csv.")
+        return
+
+    h = history_df[history_df["station_id"] == station_id].sort_values("date")
+    n_days = st.radio(
+        "Khoảng thời gian",
+        options=[7, 30, 90],
+        index=1,
+        format_func=lambda d: f"{d} ngày",
+        horizontal=True,
+        label_visibility="collapsed",
+    )
+    h_win = h.tail(n_days).set_index("date")
+
+    # 3 ô thống kê nhanh trong khoảng đang chọn
+    mean_daily = h_win["demand"].mean()
+    peak_val = h_win["demand"].max()
+    peak_date = h_win["demand"].idxmax()
+    wk = h_win.loc[h_win["is_weekend"] == 1, "demand"]
+    wd = h_win.loc[h_win["is_weekend"] == 0, "demand"]
+    weekend_delta = (wk.mean() / wd.mean() - 1.0) * 100.0 if len(wk) and len(wd) and wd.mean() > 0 else 0.0
+    st.markdown(
+        f"""
+        <div class="gm-grid" style="grid-template-columns: 1fr 1fr 1fr;">
+            <div>
+                <div class="gm-stat-label">TB / ngày</div>
+                <div class="gm-stat-val">{mean_daily:.1f} lượt</div>
+            </div>
+            <div>
+                <div class="gm-stat-label">Đỉnh cao nhất</div>
+                <div class="gm-stat-val">{peak_val:.0f} · {peak_date.strftime('%d/%m')}</div>
+            </div>
+            <div>
+                <div class="gm-stat-label">Cuối tuần vs ngày thường</div>
+                <div class="gm-stat-val">{weekend_delta:+.0f}%</div>
+            </div>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+    # Biểu đồ: thực tế (xám) + dự báo model (xanh) đè lên phần giai đoạn Test
+    chart_df = h_win[["demand"]].rename(columns={"demand": "Thực tế"})
+    if not pred_df.empty and station_id in set(pred_df["station_id"]):
+        p = pred_df[pred_df["station_id"] == station_id].sort_values("date")
+        p = p[p["date"].isin(h_win.index)]
+        if len(p):
+            chart_df = chart_df.join(p.set_index("date")["pred"].rename("Dự báo model"))
+    colors = ["#5f6368", "#1a73e8"] if "Dự báo model" in chart_df.columns else "#5f6368"
+    st.line_chart(chart_df, color=colors, height=210)
+
+    if "Dự báo model" in chart_df.columns:
+        st.caption(
+            "Đường xanh 'Dự báo model' chỉ phủ giai đoạn Test (từ 11/07/2026) — "
+            "phản ánh năng lực dự đoán ngoài mẫu (out-of-sample), không phải học vẹt trên tập Train."
+        )
+
+
 def init_session_state(stations_df):
     if "selected_station_id" not in st.session_state:
         st.session_state.selected_station_id = str(stations_df.iloc[0]["station_id"])
@@ -291,6 +377,8 @@ def main():
     stations_df = load_station_meta()
     profile_map = load_hourly_profile()
     model_pkg = load_trained_model()
+    history_df = load_daily_history()
+    daily_pred_df = load_daily_predictions()
     init_session_state(stations_df)
 
     # THANH ĐIỀU KHIỂN GỌN PHÍA TRÊN (Tìm trạm, Ngày, Giờ)
@@ -536,6 +624,10 @@ def main():
                 """,
                 unsafe_allow_html=True,
             )
+
+            # 3.5. LỊCH SỬ THUÊ THEO NGÀY (thực tế + dự báo model đè lên)
+            with st.container(border=True):
+                render_history_section(history_df, daily_pred_df, str(st_row["station_id"]), st_row["name"])
 
             # 4. BIỂU ĐỒ & BẢNG CHI TIẾT 24 GIỜ
             with st.container(border=True):

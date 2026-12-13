@@ -34,6 +34,25 @@ def evaluate(name, y_true, y_pred, train_time=0.0):
     }
 
 
+def export_daily_predictions(test, model, feats, out_path):
+    """Xuất tổng dự báo theo [Trạm x Ngày] của mô hình trên giai đoạn Test (out-of-sample).
+
+    Web Demo dùng file này để vẽ đường "Dự báo model" đè lên lịch sử thực tế
+    trong mục "Lịch sử thuê". Chỉ tính trên Test set (không dùng dự đoán
+    in-sample trên Train set) để phản ánh đúng năng lực dự đoán ngoài mẫu.
+    """
+    pred = np.clip(model.predict(test[feats]), 0, None)
+    daily_pred = (
+        test.assign(date=test["hour_ts"].dt.date, pred=pred)
+        .groupby(["station_id", "date"])["pred"]
+        .sum()
+        .reset_index()
+    )
+    daily_pred.to_csv(out_path, index=False, encoding="utf-8-sig")
+    print(f"[+] Đã xuất dự báo theo ngày (Test set) ra: {out_path} ({len(daily_pred):,} dòng)")
+    return daily_pred
+
+
 def main():
     os.makedirs(MODELS_DIR, exist_ok=True)
     os.makedirs(FIGURES_DIR, exist_ok=True)
@@ -224,6 +243,12 @@ def main():
     with open(model_save_path, "wb") as f:
         pickle.dump(payload, f)
     print(f"[+] Đã đóng gói mô hình tốt nhất tại: {model_save_path}")
+
+    # Xuất dự báo theo ngày (Test set) để Web Demo vẽ overlay "Lịch sử thuê"
+    export_daily_predictions(
+        test, xgb, FEATS,
+        os.path.join(BASE_DIR, "data", "processed", "station_daily_pred.csv"),
+    )
 
     # Xuất Markdown bảng so sánh thủ công
     header = "| " + " | ".join(res_df.columns) + " |\n"
