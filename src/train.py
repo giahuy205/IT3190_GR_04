@@ -1,9 +1,13 @@
 import os
+import sys
 import json
 import time
 import pickle
 import numpy as np
 import pandas as pd
+
+sys.path.insert(0, os.path.dirname(__file__))
+from weather_api import WEATHER_FEATURE_COLS
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
@@ -86,20 +90,26 @@ def main():
     stats["split_date"] = str(split_date)
     print(f"[+] Chia tập dữ liệu: Train={len(train):,} dòng | Test={len(test):,} dòng (Điểm cắt: {split_date})")
 
-    # 2. Định nghĩa danh sách đặc trưng
+    # 2. Định nghĩa danh sách đặc trưng (bao gồm thời tiết thực tế nếu có trong dataset)
+    weather_cols = [c for c in WEATHER_FEATURE_COLS if c in data.columns]
     FEATS = [
         "hour", "dayofweek", "month", "is_weekend", "is_holiday", "season", "is_rush",
         "hour_sin", "hour_cos", "month_sin", "month_cos", "lat", "lon", "station_mean",
-        "demand_lag_1h", "demand_lag_2h", "demand_lag_24h", "rolling_mean_3h"
-    ]
+        "demand_lag_1h", "demand_lag_2h", "demand_lag_24h", "rolling_mean_3h",
+    ] + weather_cols
 
     X_tr, y_tr = train[FEATS], train["demand"]
     X_te, y_te = test[FEATS], test["demand"]
 
     # Thiết kế ma trận đặc trưng riêng cho Linear Regression (One-Hot để bắt tính phi tuyến)
+    lr_cont_weather = [c for c in ["temperature", "precipitation", "wind_speed", "humidity"] if c in data.columns]
+
     def lr_design(d):
         oh = pd.get_dummies(d[["hour", "dayofweek", "season"]].astype(str), drop_first=True).astype(float)
-        base = d[["is_weekend", "is_holiday", "is_rush", "lat", "lon", "station_mean", "demand_lag_1h", "demand_lag_24h"]].reset_index(drop=True)
+        base = d[
+            ["is_weekend", "is_holiday", "is_rush", "lat", "lon", "station_mean", "demand_lag_1h", "demand_lag_24h"]
+            + lr_cont_weather
+        ].reset_index(drop=True)
         return pd.concat([base, oh.reset_index(drop=True)], axis=1)
 
     Xl_tr = lr_design(train)
