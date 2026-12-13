@@ -1,8 +1,12 @@
 import os
+import sys
 import glob
 import json
 import numpy as np
 import pandas as pd
+
+sys.path.insert(0, os.path.dirname(__file__))
+from weather_api import WEATHER_FEATURE_COLS, fetch_historical_weather
 
 RAW_DATA_DIR = os.path.join(os.path.dirname(__file__), "..", "data", "raw")
 PROCESSED_DATA_DIR = os.path.join(os.path.dirname(__file__), "..", "data", "processed")
@@ -175,6 +179,24 @@ def aggregate_and_build_features(df, stats, processed_dir=PROCESSED_DATA_DIR):
 
     # Ghép tọa độ trạm
     data = data.merge(stations[["station_id", "lat", "lon", "name"]], on="station_id")
+
+    # Tải và ghép dữ liệu thời tiết thực tế theo giờ (Open-Meteo Historical Archive API)
+    min_date = min_time.strftime("%Y-%m-%d")
+    max_date = max_time.strftime("%Y-%m-%d")
+    weather_cache = os.path.join(processed_dir, "jc_weather_hourly.csv")
+    print(f"[*] Đang tải/đọc dữ liệu thời tiết thực tế Jersey City ({min_date} -> {max_date})...")
+    weather_df = fetch_historical_weather(min_date, max_date, cache_path=weather_cache)
+    weather_grid = (
+        pd.DataFrame({"hour_ts": all_hours})
+        .merge(weather_df[["hour_ts"] + WEATHER_FEATURE_COLS], on="hour_ts", how="left")
+        .ffill()
+        .bfill()
+    )
+    weather_grid["weather_code"] = weather_grid["weather_code"].round().astype(int)
+    data = data.merge(weather_grid, on="hour_ts", how="left")
+    stats["weather_source"] = "Open-Meteo Historical Archive API"
+    stats["weather_features"] = WEATHER_FEATURE_COLS
+    print(f"[+] Đã ghép {len(WEATHER_FEATURE_COLS)} đặc trưng thời tiết thực tế vào dataset.")
 
     # Sắp xếp và tạo đặc trưng độ trễ (Lag features)
     data = data.sort_values(by=["station_id", "hour_ts"]).reset_index(drop=True)

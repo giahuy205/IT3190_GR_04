@@ -12,5 +12,13 @@
   "n_samples": 1023828,
   "zero_share": 0.6,
   "demand_mean": 1.058,
-  "demand_max": 69
+  "demand_max": 69,
+  "weather_source": "Open-Meteo Historical Archive API",
+  "weather_features": [
+    "temperature",
+    "precipitation",
+    "wind_speed",
+    "humidity",
+    "weather_code"
+  ]
 }

@@ -1,9 +1,18 @@
 import os
+import sys
 import pickle
 import numpy as np
 import pandas as pd
 import streamlit as st
 import pydeck as pdk
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "src"))
+from weather_api import (
+    WEATHER_FEATURE_COLS,
+    fetch_weather_for_date,
+    manual_inputs_to_weather_features,
+    wmo_to_sky_status,
+)
 
 # Cấu hình trang Streamlit (ẩn sidebar mặc định để bản đồ chiếm trọn 60% chiều ngang)
 st.set_page_config(
@@ -105,6 +114,7 @@ META_PATH = os.path.join(BASE_DIR, "data", "processed", "stations_meta.csv")
 PROFILE_PATH = os.path.join(BASE_DIR, "data", "processed", "station_hourly_profile.csv")
 HISTORY_PATH = os.path.join(BASE_DIR, "data", "processed", "station_daily_history.csv")
 DAILY_PRED_PATH = os.path.join(BASE_DIR, "data", "processed", "station_daily_pred.csv")
+WEATHER_CACHE_PATH = os.path.join(BASE_DIR, "data", "processed", "jc_weather_hourly.csv")
 MODEL_PATH = os.path.join(BASE_DIR, "models", "best_model.pkl")
 
 US_HOLIDAYS = pd.to_datetime([
@@ -173,6 +183,32 @@ def load_trained_model():
     return None
 
 
+@st.cache_data(ttl=1800, show_spinner=False)
+def load_weather_for_date(date_iso):
+    """Lấy thời tiết 24h từ Open-Meteo API; fallback sang cache lịch sử nếu offline."""
+    df, source, err = fetch_weather_for_date(date_iso)
+    if df is not None:
+        return df, source, None
+
+    if os.path.exists(WEATHER_CACHE_PATH):
+        cache_df = pd.read_csv(WEATHER_CACHE_PATH, parse_dates=["hour_ts"])
+        target_d = pd.to_datetime(date_iso).date()
+        day_df = cache_df[cache_df["hour_ts"].dt.date == target_d].copy()
+        if not day_df.empty:
+            day_df["hour"] = day_df["hour_ts"].dt.hour
+            full = pd.DataFrame({"hour": list(range(24))}).merge(day_df, on="hour", how="left").ffill().bfill()
+            return full, "Cache lịch sử nội bộ (jc_weather_hourly.csv)", None
+
+    return None, source, err
+
+
+def model_uses_weather(model_pkg):
+    if not model_pkg:
+        return False
+    fcols = set(model_pkg.get("feature_cols", []))
+    return all(col in fcols for col in WEATHER_FEATURE_COLS)
+
+
 def calculate_weather_factor(temp, sky_status, rain_prob, wind_speed):
     """Hệ số ảnh hưởng tổng hợp từ thời tiết nhập tay."""
     factor = 1.0
@@ -200,10 +236,17 @@ def calculate_weather_factor(temp, sky_status, rain_prob, wind_speed):
     return factor
 
 
-def build_feature_rows(stations_df, profile_map, model_pkg, date_val, hour_val):
+def build_feature_rows(stations_df, profile_map, model_pkg, date_val, hour_val, weather_feats=None):
     """Tạo ma trận đặc trưng cho danh sách trạm tại một khung giờ cụ thể."""
     st_mean_map = model_pkg.get("station_mean_map", {}) if model_pkg else {}
     gmean = model_pkg.get("global_mean", 1.0) if model_pkg else 1.0
+    w_feats = weather_feats or {
+        "temperature": 24.0,
+        "precipitation": 0.0,
+        "wind_speed": 10.0,
+        "humidity": 55.0,
+        "weather_code": 0,
+    }
 
     dayofweek = date_val.weekday()
     month = date_val.month
@@ -233,7 +276,7 @@ def build_feature_rows(stations_df, profile_map, model_pkg, date_val, hour_val):
         lag_24h = profile_map.get((sid, hour_val, is_weekend), fallback)
         rolling_3h = (lag_1h + lag_2h + lag_3h) / 3.0
 
-        rows.append({
+        row_dict = {
             "hour": hour_val,
             "dayofweek": dayofweek,
             "month": month,
@@ -252,38 +295,65 @@ def build_feature_rows(stations_df, profile_map, model_pkg, date_val, hour_val):
             "demand_lag_2h": lag_2h,
             "demand_lag_24h": lag_24h,
             "rolling_mean_3h": rolling_3h,
-        })
+            "temperature": w_feats["temperature"],
+            "precipitation": w_feats["precipitation"],
+            "wind_speed": w_feats["wind_speed"],
+            "humidity": w_feats["humidity"],
+            "weather_code": w_feats["weather_code"],
+        }
+        rows.append(row_dict)
 
-    return pd.DataFrame(rows)
+    df_rows = pd.DataFrame(rows)
+    if model_pkg and "feature_cols" in model_pkg:
+        return df_rows[model_pkg["feature_cols"]]
+    return df_rows
 
 
-def predict_all_stations(stations_df, profile_map, model_pkg, date_val, hour_val, temp, sky_status, rain_prob, wind):
+def predict_all_stations(stations_df, profile_map, model_pkg, date_val, hour_val, temp, sky_status, rain_prob, wind, weather_feats=None):
     """Dự đoán đồng thời cho toàn bộ 114 trạm tại khung giờ đang chọn."""
-    w_factor = calculate_weather_factor(temp, sky_status, rain_prob, wind)
     if model_pkg is None:
+        w_factor = calculate_weather_factor(temp, sky_status, rain_prob, wind)
         base = 12 if (7 <= hour_val <= 9 or 17 <= hour_val <= 19) else 4
         return np.full(len(stations_df), int(round(base * w_factor)))
 
-    features = build_feature_rows(stations_df, profile_map, model_pkg, date_val, hour_val)
-    preds = np.clip(model_pkg["model"].predict(features), 0, None) * w_factor
+    uses_weather = model_uses_weather(model_pkg)
+    w_feats = weather_feats or manual_inputs_to_weather_features(sky_status, temp, rain_prob, wind)
+    features = build_feature_rows(stations_df, profile_map, model_pkg, date_val, hour_val, w_feats)
+    preds = np.clip(model_pkg["model"].predict(features), 0, None)
+    if not uses_weather:
+        preds = preds * calculate_weather_factor(temp, sky_status, rain_prob, wind)
     return np.round(preds).astype(int)
 
 
-def predict_station_24h(station_row, profile_map, model_pkg, date_val, temp, sky_status, rain_prob, wind):
+def predict_station_24h(station_row, profile_map, model_pkg, date_val, temp, sky_status, rain_prob, wind, weather_24h_list=None):
     """Dự đoán chuỗi 24 giờ cho riêng trạm đang chọn."""
-    w_factor = calculate_weather_factor(temp, sky_status, rain_prob, wind)
     single_df = pd.DataFrame([station_row])
     if model_pkg is None:
+        w_factor = calculate_weather_factor(temp, sky_status, rain_prob, wind)
         return [
             int(round((15 if (7 <= h <= 9 or 17 <= h <= 19) else 5) * w_factor))
             for h in range(24)
         ]
 
+    uses_weather = model_uses_weather(model_pkg)
+    fallback_feats = manual_inputs_to_weather_features(sky_status, temp, rain_prob, wind)
     all_hours_features = pd.concat(
-        [build_feature_rows(single_df, profile_map, model_pkg, date_val, h) for h in range(24)],
+        [
+            build_feature_rows(
+                single_df,
+                profile_map,
+                model_pkg,
+                date_val,
+                h,
+                weather_24h_list[h] if weather_24h_list and h < len(weather_24h_list) else fallback_feats,
+            )
+            for h in range(24)
+        ],
         ignore_index=True,
     )
-    preds = np.clip(model_pkg["model"].predict(all_hours_features), 0, None) * w_factor
+    preds = np.clip(model_pkg["model"].predict(all_hours_features), 0, None)
+    if not uses_weather:
+        preds = preds * calculate_weather_factor(temp, sky_status, rain_prob, wind)
     return np.round(preds).astype(int).tolist()
 
 
@@ -363,6 +433,8 @@ def render_history_section(history_df, pred_df, station_id, station_name):
 def init_session_state(stations_df):
     if "selected_station_id" not in st.session_state:
         st.session_state.selected_station_id = str(stations_df.iloc[0]["station_id"])
+    if "w_mode" not in st.session_state:
+        st.session_state.w_mode = "Tự động (Open-Meteo API)"
     if "w_sky" not in st.session_state:
         st.session_state.w_sky = "Nắng"
     if "w_temp" not in st.session_state:
@@ -422,16 +494,67 @@ def main():
     with top_hour:
         selected_hour = st.slider("⏰ Khung giờ", 0, 23, 8)
 
-    temp = st.session_state.w_temp
-    sky_status = st.session_state.w_sky
-    rain_prob = st.session_state.w_rain_prob
-    wind = st.session_state.w_wind
+    # Xác định dữ liệu thời tiết: Tự động từ Open-Meteo API hoặc Nhập tay giả lập
+    weather_df_24h = None
+    weather_source = "Nhập tay giả lập"
+    weather_error = None
+    weather_24h_list = None
+    precip_mm = 0.0
+    humidity_pct = 55
+
+    if st.session_state.w_mode == "Tự động (Open-Meteo API)":
+        weather_df_24h, api_source, weather_error = load_weather_for_date(selected_date.isoformat())
+        if weather_df_24h is not None and not weather_df_24h.empty:
+            weather_source = api_source
+            weather_24h_list = [
+                {
+                    "temperature": float(r.temperature),
+                    "precipitation": float(r.precipitation),
+                    "wind_speed": float(r.wind_speed),
+                    "humidity": float(r.humidity),
+                    "weather_code": int(r.weather_code),
+                }
+                for r in weather_df_24h.sort_values("hour").itertuples(index=False)
+            ]
+            w_row = weather_df_24h[weather_df_24h["hour"] == selected_hour].iloc[0]
+            temp = round(float(w_row["temperature"]), 1)
+            precip_mm = round(float(w_row["precipitation"]), 2)
+            rain_prob = int(w_row.get("rain_prob", 0))
+            wind = round(float(w_row["wind_speed"]), 1)
+            humidity_pct = int(round(float(w_row["humidity"])))
+            sky_status = wmo_to_sky_status(w_row["weather_code"], precip_mm)
+            current_weather_feats = weather_24h_list[selected_hour]
+        else:
+            temp = st.session_state.w_temp
+            sky_status = st.session_state.w_sky
+            rain_prob = st.session_state.w_rain_prob
+            wind = st.session_state.w_wind
+            current_weather_feats = manual_inputs_to_weather_features(sky_status, temp, rain_prob, wind)
+            precip_mm = current_weather_feats["precipitation"]
+            humidity_pct = int(current_weather_feats["humidity"])
+    else:
+        temp = st.session_state.w_temp
+        sky_status = st.session_state.w_sky
+        rain_prob = st.session_state.w_rain_prob
+        wind = st.session_state.w_wind
+        current_weather_feats = manual_inputs_to_weather_features(sky_status, temp, rain_prob, wind)
+        precip_mm = current_weather_feats["precipitation"]
+        humidity_pct = int(current_weather_feats["humidity"])
 
     # Dự đoán đồng thời toàn bộ 114 trạm
     map_df = stations_df.copy()
     map_df["station_id"] = map_df["station_id"].astype(str)
     map_df["pred_demand"] = predict_all_stations(
-        map_df, profile_map, model_pkg, selected_date, selected_hour, temp, sky_status, rain_prob, wind
+        map_df,
+        profile_map,
+        model_pkg,
+        selected_date,
+        selected_hour,
+        temp,
+        sky_status,
+        rain_prob,
+        wind,
+        weather_feats=current_weather_feats,
     )
     map_df["load_label"] = map_df["pred_demand"].apply(lambda x: classify_load(x)[0])
     map_df["total_trips_fmt"] = map_df["total_trips"].apply(lambda x: f"{int(x):,}")
@@ -561,7 +684,15 @@ def main():
     pred_val = int(st_row["pred_demand"])
     _, load_badge, rebalance_msg, pill_cls = classify_load(pred_val)
     demands_24h = predict_station_24h(
-        st_row, profile_map, model_pkg, selected_date, temp, sky_status, rain_prob, wind
+        st_row,
+        profile_map,
+        model_pkg,
+        selected_date,
+        temp,
+        sky_status,
+        rain_prob,
+        wind,
+        weather_24h_list=weather_24h_list,
     )
     total_24h = sum(demands_24h)
     peak_val = max(demands_24h)
@@ -570,17 +701,42 @@ def main():
     # CỘT PHẢI 40%: Cuộn độc lập, thẻ đồng bộ kích thước chữ Google Maps
     with col_detail:
         with st.container(height=540, border=False):
-            # 1. KHỐI THỜI TIẾT THU GỌN / MỞ RỘNG
+            # 1. KHỐI THỜI TIẾT (TỰ ĐỘNG API THẬT / NHẬP TAY GIẢ LẬP)
             sky_icon = SKY_ICONS.get(sky_status, "☀️")
-            weather_summary = f"{sky_icon} Thời tiết: {temp}°C · {sky_status} · Mưa {rain_prob}% · Gió {wind} km/h"
+            mode_tag = "API thật" if weather_df_24h is not None else "Giả lập"
+            weather_summary = (
+                f"{sky_icon} Thời tiết ({mode_tag}): {temp}°C · {sky_status} · "
+                f"Mưa {precip_mm} mm ({rain_prob}%) · Gió {wind} km/h"
+            )
             with st.expander(weather_summary, expanded=False):
-                w_c1, w_c2 = st.columns(2)
-                with w_c1:
-                    st.selectbox("Trạng thái trời", SKY_OPTIONS, key="w_sky")
-                    st.slider("Tỷ lệ mưa (%)", 0, 100, key="w_rain_prob")
-                with w_c2:
-                    st.slider("Nhiệt độ (°C)", -5, 40, key="w_temp")
-                    st.slider("Tốc độ gió (km/h)", 0, 50, key="w_wind")
+                st.radio(
+                    "Nguồn dữ liệu thời tiết",
+                    options=["Tự động (Open-Meteo API)", "Nhập tay giả lập"],
+                    key="w_mode",
+                    horizontal=True,
+                )
+                if st.session_state.w_mode == "Tự động (Open-Meteo API)":
+                    if weather_df_24h is not None:
+                        st.caption(f"📡 Nguồn: **{weather_source}** · Tọa độ Jersey City (40.722, -74.045)")
+                        m1, m2, m3, m4 = st.columns(4)
+                        m1.metric("Nhiệt độ", f"{temp}°C")
+                        m2.metric("Mưa", f"{precip_mm} mm", f"{rain_prob}%")
+                        m3.metric("Độ ẩm", f"{humidity_pct}%")
+                        m4.metric("Gió", f"{wind} km/h")
+                    else:
+                        st.warning(
+                            f"Không lấy được dữ liệu Open-Meteo cho ngày này ({weather_error}). "
+                            "Đang dùng tạm thông số mặc định/giả lập."
+                        )
+                else:
+                    w_c1, w_c2 = st.columns(2)
+                    with w_c1:
+                        st.selectbox("Trạng thái trời", SKY_OPTIONS, key="w_sky")
+                        st.slider("Tỷ lệ mưa (%)", 0, 100, key="w_rain_prob")
+                    with w_c2:
+                        st.slider("Nhiệt độ (°C)", -5, 40, key="w_temp")
+                        st.slider("Tốc độ gió (km/h)", 0, 50, key="w_wind")
+                    st.caption("🎛️ Giá trị giả lập được đưa trực tiếp vào mô hình ML (không nhân hệ số cứng).")
 
             # 2. THÔNG TIN TRẠM (HTML Card thống nhất font)
             st.markdown(

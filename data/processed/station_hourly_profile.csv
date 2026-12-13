@@ -1,4 +1,4 @@
-station_id,hour,is_weekend,demand
+﻿station_id,hour,is_weekend,demand
 HB101,0,0,0.223
 HB101,0,1,2.646
 HB101,1,0,0.181
